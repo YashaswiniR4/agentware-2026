@@ -88,6 +88,7 @@ def start_investigation(
 def get_investigations(
     status_filter: InvestigationStatus | None = Query(default=None, alias="status"),
     verdict_filter: InvestigationVerdict | None = Query(default=None, alias="verdict"),
+    has_pending_approval: bool | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     db: sqlite3.Connection = Depends(get_db),
@@ -97,6 +98,7 @@ def get_investigations(
         db,
         status_filter=status_filter,
         verdict_filter=verdict_filter,
+        has_pending_approval=has_pending_approval,
         limit=limit,
         offset=offset,
     )

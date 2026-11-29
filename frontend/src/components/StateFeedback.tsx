@@ -1,12 +1,19 @@
-import { AlertTriangle, Inbox, KeyRound, Loader2 } from "lucide-react";
+import type { ReactNode } from "react";
+import { AlertTriangle, FlaskConical, KeyRound, Loader2, RefreshCw, ShieldAlert } from "lucide-react";
 import { ApiClientError } from "../api/client";
 import { useSoc } from "../context/SocContext";
 
-export function LoadingPanel({ message = "Loading telemetry..." }: { message?: string }) {
+export function LoadingPanel({ label = "Loading SOC telemetry..." }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center gap-3 rounded-lg border border-slate-800 bg-slate-900/60 p-8 text-sm text-slate-300">
-      <Loader2 className="h-5 w-5 animate-spin text-cyan-400" />
-      <span>{message}</span>
+    <div
+      className="soc-panel flex items-center justify-center gap-3 rounded-xl px-6 py-12 text-sm text-slate-300"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10">
+        <Loader2 className="h-4 w-4 animate-spin text-cyan-400" />
+      </div>
+      <span>{label}</span>
     </div>
   );
 }
@@ -14,84 +21,119 @@ export function LoadingPanel({ message = "Loading telemetry..." }: { message?: s
 export function EmptyPanel({
   title,
   description,
+  action,
 }: {
   title: string;
   description: string;
+  action?: ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center">
-      <Inbox className="mb-2 h-8 w-8 text-slate-500" />
-      <p className="text-sm font-medium text-slate-200">{title}</p>
-      <p className="mt-1 max-w-md text-xs text-slate-400">{description}</p>
+    <div className="soc-panel rounded-xl border-dashed border-slate-700/80 p-8 text-center">
+      <div className="mx-auto mb-3 flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700/80 bg-slate-900/90 text-slate-400">
+        <ShieldAlert className="h-5 w-5" />
+      </div>
+      <h3 className="text-sm font-semibold text-slate-200">{title}</h3>
+      <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+        {description}
+      </p>
+      {action && <div className="mt-4 flex justify-center">{action}</div>}
     </div>
   );
 }
 
 export function ErrorBanner({
+  title = "Backend Request Failed",
   error,
-  onDismiss,
+  onRetry,
 }: {
+  title?: string;
   error: unknown;
-  onDismiss?: () => void;
+  onRetry?: () => void;
 }) {
   const { openKeyModal } = useSoc();
-  if (!error) return null;
-
   const isApiErr = error instanceof ApiClientError;
-  const message = isApiErr
-    ? error.detail
-    : error instanceof Error
+  const status = isApiErr ? error.status : null;
+  const message =
+    error instanceof Error
       ? error.message
-      : String(error);
-  const needsAuth = isApiErr && (error.status === 401 || error.status === 403);
+      : typeof error === "string"
+      ? error
+      : "Unexpected backend error occurred.";
+  const isAuthError = status === 401 || status === 403;
 
   return (
-    <div className="rounded-lg border border-rose-700/70 bg-rose-950/50 p-4 text-sm text-rose-200">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-start gap-2.5">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-          <div>
-            <p className="font-medium text-rose-100">
-              {isApiErr && error.status > 0 ? `HTTP ${error.status}` : "Request Error"}
-            </p>
-            <p className="mt-0.5 text-xs text-rose-200/90">{message}</p>
-            {needsAuth && (
-              <button
-                type="button"
-                onClick={openKeyModal}
-                className="mt-2 inline-flex items-center gap-1.5 rounded border border-amber-500/60 bg-amber-950/60 px-2.5 py-1 text-xs font-medium text-amber-200 hover:bg-amber-900/60"
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                Set Operator Key
-              </button>
+    <div
+      role="alert"
+      className="rounded-xl border border-rose-500/40 bg-gradient-to-r from-rose-950/60 via-rose-950/40 to-slate-900/90 p-4 shadow-lg shadow-rose-950/20"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-rose-500/40 bg-rose-500/15 text-rose-300">
+            <AlertTriangle className="h-4 w-4" />
+          </div>
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-sm font-semibold text-rose-100">{title}</h4>
+              {status !== null && (
+                <span className="rounded border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-rose-300">
+                  HTTP {status}
+                </span>
+              )}
+            </div>
+            <p className="text-xs leading-relaxed text-rose-200/90">{message}</p>
+            {isAuthError && (
+              <p className="text-[11px] text-amber-300">
+                Operator credentials are required, rejected, or expired. Configure{" "}
+                <code className="font-mono text-amber-200">X-Operator-Key</code> for this tab session
+                to retry.
+              </p>
             )}
           </div>
         </div>
-        {onDismiss && (
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="text-xs text-rose-300 hover:text-white"
-          >
-            Dismiss
-          </button>
-        )}
+
+        <div className="flex items-center gap-2">
+          {isAuthError && (
+            <button
+              type="button"
+              onClick={openKeyModal}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 transition-colors hover:bg-amber-500/25 focus:outline-none focus:ring-2 focus:ring-amber-400/50"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              Set Operator Key
+            </button>
+          )}
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-xs font-medium text-rose-100 transition-colors hover:bg-rose-500/25 focus:outline-none focus:ring-2 focus:ring-rose-400/50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              Retry
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
 }
 
-export function TestNetNotice() {
+export function TestNetNotice({ className = "" }: { className?: string }) {
   return (
-    <div className="flex items-start gap-2.5 rounded-lg border border-amber-700/60 bg-amber-950/30 px-3.5 py-2.5 text-xs text-amber-200">
-      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
-      <p>
-        <span className="font-semibold">Simulated Fixture Notice:</span> Addresses in{" "}
-        <code className="font-mono text-amber-100">192.0.2.0/24</code>,{" "}
-        <code className="font-mono text-amber-100">198.51.100.0/24</code>, and{" "}
-        <code className="font-mono text-amber-100">203.0.113.0/24</code> are RFC 5737
-        TEST-NET ranges backed strictly by local simulated threat-intel fixtures, not real
-        public IP reputation.
+    <div
+      className={`flex items-start gap-3 rounded-xl border border-amber-500/30 bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent px-4 py-3 text-xs text-amber-200/90 ${className}`}
+    >
+      <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-amber-500/35 bg-amber-500/15 text-amber-300">
+        <FlaskConical className="h-3.5 w-3.5" />
+      </div>
+      <p className="leading-relaxed">
+        <span className="font-semibold text-amber-200">
+          Simulated SOC Environment &amp; RFC 5737 TEST-NET Fixtures:
+        </span>{" "}
+        Scenario events, IAM identities, host sessions, firewall rules, and IP reputation indicators
+        (such as <code className="font-mono text-amber-100">198.51.100.0/24</code> and{" "}
+        <code className="font-mono text-amber-100">203.0.113.0/24</code>) are local sandboxed SQLite
+        fixtures. Containment actions mutate only this local simulation.
       </p>
     </div>
   );

@@ -248,11 +248,12 @@ def determine_verdict(
     threat_score: int,
     actions: list[ActionRequestResponse],
 ) -> InvestigationVerdict:
-    """Derive deterministic investigation verdict from score and simulated action state."""
+    """Derive deterministic investigation verdict from score and verified action state."""
     if any(a.status == ActionStatus.PENDING_APPROVAL for a in actions):
         return InvestigationVerdict.ESCALATED_FOR_APPROVAL
 
-    if any(a.status in {ActionStatus.EXECUTED, ActionStatus.VERIFIED} for a in actions):
+    # Never report confirmed containment unless verification evidence confirmed at least one action.
+    if any(a.status == ActionStatus.VERIFIED for a in actions):
         return InvestigationVerdict.CONFIRMED_THREAT_CONTAINED
 
     if threat_score >= 55:

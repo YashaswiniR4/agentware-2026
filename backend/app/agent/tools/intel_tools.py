@@ -277,22 +277,28 @@ def _handle_inspect_auth_and_host_logs(args: BaseModel, ctx: ToolExecutionContex
         username=args.username,
         source_ip=args.source_ip,
         window_minutes=args.window_minutes,
+        incident_source_ip=ctx.event.source_ip,
     )
 
     finding = {
         "queried_username": args.username,
         "queried_source_ip": args.source_ip,
+        "incident_source_ip": ctx.event.source_ip,
         "window_minutes": args.window_minutes,
         "matched_log_count": correlation["matched_log_count"],
         "failure_count": correlation["failure_count"],
         "success_count": correlation["success_count"],
         "distinct_users": correlation["distinct_users"],
         "distinct_ips": correlation["distinct_ips"],
+        "same_user_other_ips": correlation["same_user_other_ips"],
+        "same_user_other_ip_log_count": correlation["same_user_other_ip_log_count"],
         "failed_login_burst": correlation["failed_login_burst"],
         "password_spray_detected": correlation["password_spray_detected"],
         "success_after_failure": correlation["success_after_failure"],
         "privilege_action_detected": correlation["privilege_action_detected"],
         "mfa_clean_login": correlation["mfa_clean_login"],
+        "per_ip_breakdown": correlation["per_ip_breakdown"],
+        "per_user_breakdown": correlation["per_user_breakdown"],
     }
 
     if correlation["privilege_action_detected"] or (
@@ -310,7 +316,11 @@ def _handle_inspect_auth_and_host_logs(args: BaseModel, ctx: ToolExecutionContex
     return ToolResult(
         success=True,
         tool_name="inspect_auth_and_host_logs",
-        data={**finding, "logs": correlation["logs"]},
+        data={
+            **finding,
+            "logs": correlation["logs"],
+            "other_ip_context_logs": correlation["other_ip_context_logs"],
+        },
         evidence_drafts=[
             EvidenceDraft(
                 source_tool="inspect_auth_and_host_logs",

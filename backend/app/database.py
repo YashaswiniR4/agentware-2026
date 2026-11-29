@@ -893,6 +893,7 @@ def list_investigations(
     *,
     status_filter: InvestigationStatus | None = None,
     verdict_filter: InvestigationVerdict | None = None,
+    has_pending_approval: bool | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> tuple[list[InvestigationResponse], int]:
@@ -905,6 +906,28 @@ def list_investigations(
     if verdict_filter is not None:
         clauses.append("verdict = ?")
         params.append(verdict_filter.value)
+    if has_pending_approval is True:
+        clauses.append(
+            """
+            EXISTS (
+                SELECT 1
+                FROM action_requests ar
+                WHERE ar.investigation_id = investigations.investigation_id
+                  AND ar.status = 'pending_approval'
+            )
+            """.strip()
+        )
+    elif has_pending_approval is False:
+        clauses.append(
+            """
+            NOT EXISTS (
+                SELECT 1
+                FROM action_requests ar
+                WHERE ar.investigation_id = investigations.investigation_id
+                  AND ar.status = 'pending_approval'
+            )
+            """.strip()
+        )
 
     where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     total = int(

@@ -1,9 +1,20 @@
 """Bounded autonomous investigation orchestrator and human-approval resume workflow."""
 
+import json
 import os
 import sqlite3
 import time
 import uuid
+
+_IMMUTABLE_INTEL_TOOLS = {
+    "lookup_ip_reputation",
+    "inspect_auth_and_host_logs",
+    "query_event_history",
+}
+
+
+class _BudgetExhaustedError(RuntimeError):
+    """Raised when iteration or tool-call budget stops execution before final AI response."""
 
 from fastapi import HTTPException, status
 
@@ -193,6 +204,8 @@ def run_synchronous_investigation(
     needs_verification = False
     final_assessment: FinalAssessment | None = None
     start_monotonic = time.monotonic()
+    cached_tool_results: dict[tuple[str, str, int], dict[str, object]] = {}
+    mutation_epoch = 0
 
     try:
         while iteration_count < max_iterations:
@@ -244,7 +257,7 @@ def run_synchronous_investigation(
                         f"Total investigation timeout exceeded ({total_timeout_seconds:.1f}s)."
                     )
                 if tool_call_count >= max_tool_calls:
-                    raise RuntimeError(
+                    raise _BudgetExhaustedError(
                         f"Maximum tool call budget exceeded ({max_tool_calls})."
                     )
 
@@ -277,7 +290,46 @@ def run_synchronous_investigation(
                     )
                     continue
 
+                canonical_args = json.dumps(
+                    validated_args.model_dump(mode="json"),
+                    sort_keys=True,
+                )
+
                 if spec.category in {ToolCategory.READ_ONLY, ToolCategory.VERIFICATION}:
+                    cache_epoch = (
+                        0 if spec.name in _IMMUTABLE_INTEL_TOOLS else mutation_epoch
+                    )
+                    cache_key = (spec.name, canonical_args, cache_epoch)
+                    if cache_key in cached_tool_results:
+                        cached_payload = dict(cached_tool_results[cache_key])
+                        append_investigation_step(
+                            conn,
+                            investigation_id=investigation_id,
+                            step_type=StepType.TOOL_OBSERVATION,
+                            decision_summary=(
+                                f"Skipped duplicate '{spec.name}' call; reusing prior observation."
+                            ),
+                            tool_name=spec.name,
+                            tool_observation={
+                                "duplicate_skipped": True,
+                                "cached_observation": cached_payload.get("data"),
+                            },
+                        )
+                        turn_responses.append(
+                            {
+                                "name": tc.name,
+                                "response": {
+                                    **cached_payload,
+                                    "duplicate_skipped": True,
+                                    "message": (
+                                        "Identical tool call already executed; reuse prior observation "
+                                        "and proceed toward final JSON assessment without repeating."
+                                    ),
+                                },
+                            }
+                        )
+                        continue
+
                     res = active_registry.execute_validated(spec, validated_args, ctx)
                     refs = _persist_tool_evidence(
                         conn,
@@ -314,16 +366,14 @@ def run_synchronous_investigation(
                             evidence_refs=refs,
                             duration_ms=res.duration_ms,
                         )
-                    turn_responses.append(
-                        {
-                            "name": tc.name,
-                            "response": (
-                                {"success": True, "data": res.data}
-                                if res.success
-                                else {"success": False, "error": res.error}
-                            ),
-                        }
+                    resp_payload: dict[str, object] = (
+                        {"success": True, "data": res.data}
+                        if res.success
+                        else {"success": False, "error": res.error}
                     )
+                    if res.success:
+                        cached_tool_results[cache_key] = dict(resp_payload)
+                    turn_responses.append({"name": tc.name, "response": resp_payload})
                     continue
 
                 # SIMULATED_ACTION: always evaluate deterministic score + backend policy first
@@ -334,8 +384,53 @@ def run_synchronous_investigation(
                     tool_name=spec.name,
                     validated_args=validated_args,
                     threat_score=current_breakdown.final_score,
+                    event=event,
+                    evidence_items=current_evidence,
                     allow_approved_execution=False,
                 )
+
+                existing_action = next(
+                    (
+                        act
+                        for act in list_action_requests(conn, investigation_id)
+                        if act.tool_name == spec.name
+                        and act.target_entity == policy_eval.target_entity
+                    ),
+                    None,
+                )
+                if existing_action is not None:
+                    append_investigation_step(
+                        conn,
+                        investigation_id=investigation_id,
+                        step_type=StepType.TOOL_OBSERVATION,
+                        decision_summary=(
+                            f"Skipped duplicate action '{spec.name}' on '{policy_eval.target_entity}' "
+                            f"(already '{existing_action.status.value}')."
+                        ),
+                        tool_name=spec.name,
+                        tool_observation={
+                            "duplicate_skipped": True,
+                            "action_id": existing_action.action_id,
+                            "existing_status": existing_action.status.value,
+                        },
+                    )
+                    turn_responses.append(
+                        {
+                            "name": spec.name,
+                            "response": {
+                                "success": existing_action.status
+                                not in {ActionStatus.DENIED, ActionStatus.FAILED},
+                                "duplicate_skipped": True,
+                                "action_id": existing_action.action_id,
+                                "status": existing_action.status.value,
+                                "message": (
+                                    f"Action '{spec.name}' on '{policy_eval.target_entity}' was already "
+                                    f"processed ({existing_action.status.value}); do not execute twice."
+                                ),
+                            },
+                        }
+                    )
+                    continue
 
                 append_investigation_step(
                     conn,
@@ -442,6 +537,7 @@ def run_synchronous_investigation(
                     continue
 
                 needs_verification = True
+                mutation_epoch += 1
                 refs = _persist_tool_evidence(
                     conn,
                     investigation_id=investigation_id,
@@ -480,7 +576,7 @@ def run_synchronous_investigation(
 
         else:
             # Loop exhausted max_iterations without final_assessment
-            raise RuntimeError(
+            raise _BudgetExhaustedError(
                 f"Investigation reached max iteration limit ({max_iterations}) without finalizing."
             )
 
@@ -499,6 +595,27 @@ def run_synchronous_investigation(
             iteration_count=iteration_count,
             tool_call_count=tool_call_count,
             final_assessment=final_assessment,
+        )
+
+    except _BudgetExhaustedError as exc:
+        err_text = _sanitize_error_message(exc)
+        append_investigation_step(
+            conn,
+            investigation_id=investigation_id,
+            step_type=StepType.ERROR,
+            decision_summary=f"Investigation terminated with error: {err_text}",
+        )
+        # Preserve persisted evidence and already-executed actions without running extra tools
+        # or auto-verifying past budget exhaustion.
+        return _finalize_investigation_and_report(
+            conn,
+            investigation_id=investigation_id,
+            event=event,
+            reasoner_mode=active_reasoner.mode_name,
+            iteration_count=iteration_count,
+            tool_call_count=tool_call_count,
+            final_assessment=None,
+            incomplete_reason=err_text,
         )
 
     except (TimeoutError, LLMConfigurationError, LLMExecutionError, RuntimeError) as exc:
@@ -532,8 +649,10 @@ def _verify_unverified_actions(
     registry: ToolRegistry,
     ctx: ToolExecutionContext,
     event: SecurityEventResponse,
+    *,
+    action_ids: set[str] | None = None,
 ) -> list[dict[str, object]]:
-    """Verify every remaining EXECUTED action against its own specific target_entity."""
+    """Verify remaining EXECUTED actions against their own specific target_entity."""
     verify_spec = registry.get("verify_containment_state")
     if verify_spec is None:
         raise RuntimeError("verify_containment_state tool is not registered.")
@@ -542,6 +661,7 @@ def _verify_unverified_actions(
     unverified = [
         a for a in list_action_requests(conn, ctx.investigation_id)
         if a.status == ActionStatus.EXECUTED
+        and (action_ids is None or a.action_id in action_ids)
     ]
     for action in unverified:
         if action.tool_name == "block_source_ip":
@@ -590,49 +710,110 @@ def _finalize_investigation_and_report(
     iteration_count: int,
     tool_call_count: int,
     final_assessment: FinalAssessment | None,
+    incomplete_reason: str | None = None,
+    preserve_completed_at: bool = False,
 ) -> InvestigationResponse:
     evidence_items = list_evidence_items(conn, investigation_id)
     actions = list_action_requests(conn, investigation_id)
     breakdown, confidence, uncertainty_notes = compute_deterministic_score(event, evidence_items)
-    verdict = determine_verdict(breakdown.final_score, actions)
+    existing_report = get_incident_report(conn, investigation_id)
 
     has_pending = any(a.status == ActionStatus.PENDING_APPROVAL for a in actions)
-    if has_pending:
+    has_unverified = any(a.status == ActionStatus.EXECUTED for a in actions)
+
+    if incomplete_reason is not None:
+        # Budget/execution terminated incomplete before Gemini returned a final assessment:
+        # preserve deterministic evidence/actions without claiming completion or inventing AI confidence.
+        verdict = InvestigationVerdict.INCONCLUSIVE
+        inv_status = InvestigationStatus.FAILED
+        inv_confidence: float | None = None
+        report_confidence = 0.0
         uncertainty_notes.append(
-            "One or more high-impact simulated actions are awaiting human operator approval."
+            f"Investigation incomplete ({incomplete_reason}); no finalized AI assessment or confidence score was produced."
         )
+        if has_unverified:
+            uncertainty_notes.append(
+                "One or more simulated actions were executed but remain unverified; do not treat unverified actions as confirmed containment."
+            )
+        if has_pending:
+            uncertainty_notes.append(
+                "One or more high-impact simulated actions remain awaiting human operator approval."
+            )
+        if existing_report is not None:
+            for prev_note in existing_report.uncertainty_notes:
+                if (
+                    not has_pending
+                    and prev_note
+                    == "One or more high-impact simulated actions remain awaiting human operator approval."
+                ):
+                    continue
+                if (
+                    not has_unverified
+                    and prev_note
+                    == "One or more simulated actions were executed but remain unverified; do not treat unverified actions as confirmed containment."
+                ):
+                    continue
+                if prev_note not in uncertainty_notes:
+                    uncertainty_notes.append(prev_note)
 
-    inv_status = (
-        InvestigationStatus.AWAITING_APPROVAL
-        if has_pending
-        else InvestigationStatus.COMPLETED
-    )
+        assessment = final_assessment or FinalAssessment(
+            executive_summary=(
+                f"Investigation incomplete before Gemini returned a final assessment ({incomplete_reason})."
+            ),
+            threat_assessment=(
+                "No final AI assessment was produced because execution reached its bounded budget; "
+                "only deterministic evidence, rule-based score breakdown, and persisted action verification states are reported."
+            ),
+            recommendations=[
+                "Inspect the persisted evidence ledger, audit timeline, and action verification status manually.",
+                "Verify or review any executed-unverified or pending-approval containment actions before closing.",
+            ],
+        )
+        report_label = "Generated incomplete incident report"
+    else:
+        verdict = determine_verdict(breakdown.final_score, actions)
+        if has_pending:
+            uncertainty_notes.append(
+                "One or more high-impact simulated actions are awaiting human operator approval."
+            )
+        if has_unverified:
+            uncertainty_notes.append(
+                "One or more simulated actions remain unverified."
+            )
+        inv_status = (
+            InvestigationStatus.AWAITING_APPROVAL
+            if has_pending
+            else InvestigationStatus.COMPLETED
+        )
+        inv_confidence = confidence
+        report_confidence = confidence
+        assessment = final_assessment or FinalAssessment(
+            executive_summary="Investigation finalized from recorded evidence.",
+            threat_assessment="See deterministic score breakdown and evidence items.",
+            recommendations=["Review observed facts and containment verification status."],
+        )
+        report_label = "Generated incident report"
 
-    assessment = final_assessment or FinalAssessment(
-        executive_summary="Investigation finalized from recorded evidence.",
-        threat_assessment="See deterministic score breakdown and evidence items.",
-        recommendations=["Review observed facts and containment verification status."],
-    )
-    existing_report = get_incident_report(conn, investigation_id)
     report = build_incident_report(
         investigation_id=investigation_id,
         event=event,
         evidence_items=evidence_items,
         score_breakdown=breakdown,
         verdict=verdict,
-        confidence=confidence,
+        confidence=report_confidence,
         uncertainty_notes=uncertainty_notes,
         actions=actions,
         reasoner_mode=reasoner_mode,
         final_assessment=assessment,
         existing_report_id=existing_report.report_id if existing_report else None,
+        incomplete_reason=incomplete_reason,
     )
     save_incident_report(conn, report)
     append_investigation_step(
         conn,
         investigation_id=investigation_id,
         step_type=StepType.REPORT_GENERATED,
-        decision_summary=f"Generated incident report '{report.report_id}' with verdict '{verdict.value}'.",
+        decision_summary=f"{report_label} '{report.report_id}' with verdict '{verdict.value}'.",
     )
     update_investigation_record(
         conn,
@@ -642,12 +823,28 @@ def _finalize_investigation_and_report(
         tool_call_count=tool_call_count,
         threat_score=breakdown.final_score,
         verdict=verdict,
-        confidence=confidence,
-        completed=(inv_status == InvestigationStatus.COMPLETED),
+        confidence=inv_confidence,
+        error_message=incomplete_reason,
+        completed=(
+            (inv_status == InvestigationStatus.COMPLETED or incomplete_reason is not None)
+            and not preserve_completed_at
+        ),
     )
     detail = get_investigation_detail(conn, investigation_id)
     assert detail is not None
     return detail
+
+
+def _extract_existing_final_assessment(inv: InvestigationResponse) -> FinalAssessment | None:
+    """Copy persisted AI interpretation so report rebuilds keep original narrative state."""
+    if inv.report is None:
+        return None
+    existing_ai = inv.report.ai_interpretation
+    return FinalAssessment(
+        executive_summary=existing_ai.executive_summary,
+        threat_assessment=existing_ai.threat_assessment,
+        recommendations=existing_ai.recommendations,
+    )
 
 
 def process_action_decision(
@@ -689,6 +886,27 @@ def process_action_decision(
         )
     active_registry = registry or build_default_registry()
     ctx = ToolExecutionContext(conn=conn, investigation_id=investigation_id, event=event)
+    existing_assessment = _extract_existing_final_assessment(inv)
+    preserved_completed_at = inv.completed_at is not None
+    preserved_incomplete_reason: str | None = None
+    if inv.status == InvestigationStatus.FAILED:
+        preserved_incomplete_reason = (
+            inv.error_message
+            or "Investigation previously terminated incomplete before AI finalization."
+        )
+
+    def _sync_report_snapshot() -> InvestigationResponse:
+        return _finalize_investigation_and_report(
+            conn,
+            investigation_id=investigation_id,
+            event=event,
+            reasoner_mode=inv.reasoner_mode,
+            iteration_count=inv.iteration_count,
+            tool_call_count=inv.tool_call_count,
+            final_assessment=existing_assessment,
+            incomplete_reason=preserved_incomplete_reason,
+            preserve_completed_at=preserved_completed_at,
+        )
 
     if not approve:
         update_action_request(
@@ -723,6 +941,8 @@ def process_action_decision(
             tool_name=action.tool_name,
             validated_args=validated_args,
             threat_score=breakdown.final_score,
+            event=event,
+            evidence_items=evidence_items,
             allow_approved_execution=True,
         )
         if policy_eval.decision == PolicyDecision.DENIED:
@@ -763,6 +983,8 @@ def process_action_decision(
                 policy_decision=PolicyDecision.DENIED.value,
                 approval_decision=f"approved by {reviewer} but blocked by hard safety policy",
             )
+            # Keep investigation and incident_reports synchronized without re-running tools
+            _sync_report_snapshot()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=policy_eval.reason,
@@ -783,6 +1005,9 @@ def process_action_decision(
             allow_simulated_action=True,
         )
         if not res.success:
+            err_detail = _sanitize_error_message(
+                RuntimeError(res.error or "Approved action execution failed.")
+            )
             update_action_request(
                 conn,
                 action_id=action_id,
@@ -790,9 +1015,18 @@ def process_action_decision(
                 reviewer=reviewer,
                 decision_reason=decision_reason,
             )
+            append_investigation_step(
+                conn,
+                investigation_id=investigation_id,
+                step_type=StepType.ERROR,
+                decision_summary=f"Approved simulated action '{action.tool_name}' failed.",
+                tool_name=action.tool_name,
+                tool_observation={"error": err_detail},
+            )
+            _sync_report_snapshot()
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=res.error or "Approved action execution failed.",
+                detail=err_detail,
             )
 
         refs = _persist_tool_evidence(
@@ -818,24 +1052,12 @@ def process_action_decision(
             evidence_refs=refs,
             duration_ms=res.duration_ms,
         )
-        _verify_unverified_actions(conn, active_registry, ctx, event)
-
-    existing_ai = inv.report.ai_interpretation if inv.report else None
-    final_assessment = (
-        FinalAssessment(
-            executive_summary=existing_ai.executive_summary,
-            threat_assessment=existing_ai.threat_assessment,
-            recommendations=existing_ai.recommendations,
+        _verify_unverified_actions(
+            conn,
+            active_registry,
+            ctx,
+            event,
+            action_ids={action_id} if preserved_incomplete_reason is not None else None,
         )
-        if existing_ai
-        else None
-    )
-    return _finalize_investigation_and_report(
-        conn,
-        investigation_id=investigation_id,
-        event=event,
-        reasoner_mode=inv.reasoner_mode,
-        iteration_count=inv.iteration_count,
-        tool_call_count=inv.tool_call_count,
-        final_assessment=final_assessment,
-    )
+
+    return _sync_report_snapshot()

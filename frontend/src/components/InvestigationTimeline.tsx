@@ -1,42 +1,108 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Clock, GitCommitHorizontal } from "lucide-react";
+import {
+  AlertOctagon,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Eye,
+  FileText,
+  Shield,
+  ShieldAlert,
+  Wrench,
+} from "lucide-react";
 import type { InvestigationStepResponse, StepType } from "../types/api";
 import { EmptyPanel } from "./StateFeedback";
 
-const STEP_COLOR: Record<StepType, string> = {
-  decision_summary: "border-cyan-600/60 bg-cyan-950/50 text-cyan-300",
-  tool_call: "border-sky-600/60 bg-sky-950/50 text-sky-300",
-  tool_observation: "border-slate-600 bg-slate-800 text-slate-200",
-  policy_decision: "border-amber-600/70 bg-amber-950/60 text-amber-300",
-  approval_requested: "border-orange-600/70 bg-orange-950/60 text-orange-300",
-  approval_decision: "border-emerald-600/70 bg-emerald-950/50 text-emerald-300",
-  verification: "border-violet-600/70 bg-violet-950/60 text-violet-300",
-  report_generated: "border-emerald-500/70 bg-emerald-950/60 text-emerald-200",
-  error: "border-rose-600/70 bg-rose-950/70 text-rose-300",
+const STEP_STYLE: Record<
+  StepType,
+  { label: string; badgeClass: string; nodeClass: string; icon: typeof Bot }
+> = {
+  decision_summary: {
+    label: "AI Reasoning Step",
+    badgeClass: "border-violet-500/35 bg-violet-500/12 text-violet-300",
+    nodeClass: "border-violet-500/50 bg-violet-500/20 text-violet-300",
+    icon: Bot,
+  },
+  tool_call: {
+    label: "Tool Invocation",
+    badgeClass: "border-cyan-500/35 bg-cyan-500/12 text-cyan-300",
+    nodeClass: "border-cyan-500/50 bg-cyan-500/20 text-cyan-300",
+    icon: Wrench,
+  },
+  tool_observation: {
+    label: "Tool Observation",
+    badgeClass: "border-sky-500/35 bg-sky-500/12 text-sky-300",
+    nodeClass: "border-sky-500/50 bg-sky-500/20 text-sky-300",
+    icon: Eye,
+  },
+  policy_decision: {
+    label: "Policy Gate",
+    badgeClass: "border-amber-500/35 bg-amber-500/12 text-amber-300",
+    nodeClass: "border-amber-500/50 bg-amber-500/20 text-amber-300",
+    icon: Shield,
+  },
+  approval_requested: {
+    label: "Approval Requested",
+    badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-200",
+    nodeClass: "border-amber-500/50 bg-amber-500/20 text-amber-200",
+    icon: ShieldAlert,
+  },
+  approval_decision: {
+    label: "Operator Decision",
+    badgeClass: "border-cyan-500/40 bg-cyan-500/15 text-cyan-200",
+    nodeClass: "border-cyan-500/50 bg-cyan-500/20 text-cyan-200",
+    icon: CheckCircle2,
+  },
+  verification: {
+    label: "Target Verification",
+    badgeClass: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
+    nodeClass: "border-emerald-500/50 bg-emerald-500/20 text-emerald-300",
+    icon: CheckCircle2,
+  },
+  report_generated: {
+    label: "Report Generated",
+    badgeClass: "border-emerald-500/35 bg-emerald-500/12 text-emerald-300",
+    nodeClass: "border-emerald-500/50 bg-emerald-500/20 text-emerald-300",
+    icon: FileText,
+  },
+  error: {
+    label: "Execution Error",
+    badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-300",
+    nodeClass: "border-rose-500/50 bg-rose-500/20 text-rose-300",
+    icon: AlertOctagon,
+  },
 };
 
-function StepPayloadToggle({
+function PayloadDrawer({
   label,
   payload,
 }: {
   label: string;
-  payload: Record<string, unknown> | null;
+  payload: Record<string, unknown>;
 }) {
   const [open, setOpen] = useState(false);
-  if (!payload) return null;
 
   return (
-    <div className="mt-2">
+    <div className="rounded-lg border border-slate-800/90 bg-slate-950/80">
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="inline-flex items-center gap-1 text-[11px] font-medium text-cyan-300 hover:text-cyan-200"
+        onClick={() => setOpen((prev) => !prev)}
+        className="flex w-full items-center justify-between px-3 py-1.5 text-left font-mono text-[11px] text-slate-300 transition-colors hover:bg-slate-900/90"
       >
-        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-        {label}
+        <span className="flex items-center gap-1.5">
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 text-cyan-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 text-slate-500" />
+          )}
+          {label}
+        </span>
+        <span className="text-[10px] text-slate-500">{open ? "Collapse" : "Inspect JSON"}</span>
       </button>
       {open && (
-        <pre className="mt-1.5 max-h-60 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] text-slate-300">
+        <pre className="max-h-64 overflow-auto border-t border-slate-800/90 p-3 font-mono text-[11px] leading-relaxed text-cyan-100/90">
           {JSON.stringify(payload, null, 2)}
         </pre>
       )}
@@ -45,94 +111,129 @@ function StepPayloadToggle({
 }
 
 export function InvestigationTimeline({ steps }: { steps: InvestigationStepResponse[] }) {
+  if (steps.length === 0) {
+    return (
+      <EmptyPanel
+        title="No Execution Steps Recorded"
+        description="This investigation does not yet have persisted timeline steps."
+      />
+    );
+  }
+
   return (
-    <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+    <section className="soc-panel rounded-2xl p-5">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
         <div>
-          <h3 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-            <GitCommitHorizontal className="h-4 w-4 text-cyan-400" />
+          <h3 className="text-base font-semibold text-slate-100">
             Investigation Execution Timeline ({steps.length} steps)
           </h3>
           <p className="mt-0.5 text-xs text-slate-400">
-            Immutable audit trail of decision summaries, tool calls, observations, policy
-            decisions, approvals, and verification (private chain-of-thought excluded).
+            Chronological trace of bounded decision summaries, tool calls, policy gates, and
+            read-back verification. Private model reasoning tokens remain excluded.
           </p>
         </div>
       </div>
 
-      {steps.length === 0 ? (
-        <EmptyPanel
-          title="No execution steps recorded"
-          description="Steps will appear here as the investigation runs."
-        />
-      ) : (
-        <ol className="space-y-3 border-l border-slate-800 pl-4">
-          {steps.map((step) => (
-            <li
-              key={step.step_number}
-              className="relative rounded-lg border border-slate-800 bg-slate-950/60 p-3.5"
-            >
-              <span className="absolute -left-[21px] top-4 h-2.5 w-2.5 rounded-full border border-slate-900 bg-cyan-400" />
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-xs text-slate-500">
-                    #{step.step_number}
-                  </span>
-                  <span
-                    className={`rounded border px-2 py-0.5 font-mono text-[11px] ${STEP_COLOR[step.step_type]}`}
-                  >
-                    {step.step_type}
-                  </span>
-                  {step.tool_name && (
-                    <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-[11px] text-slate-200">
-                      {step.tool_name}
-                    </span>
-                  )}
-                  {step.policy_decision && (
-                    <span className="rounded border border-amber-700/60 bg-amber-950/50 px-2 py-0.5 font-mono text-[11px] text-amber-300">
-                      policy: {step.policy_decision}
-                    </span>
-                  )}
-                </div>
+      <ol className="relative space-y-4 before:absolute before:left-4 before:top-3 before:bottom-3 before:w-px before:bg-gradient-to-b before:from-cyan-500/40 before:via-slate-700/60 before:to-transparent">
+        {steps.map((step) => {
+          const meta = STEP_STYLE[step.step_type] ?? {
+            label: step.step_type,
+            badgeClass: "border-slate-700 bg-slate-800 text-slate-300",
+            nodeClass: "border-slate-700 bg-slate-800 text-slate-300",
+            icon: Bot,
+          };
+          const Icon = meta.icon;
 
-                <div className="flex items-center gap-3 font-mono text-[11px] text-slate-400">
-                  {step.duration_ms > 0 && <span>{step.duration_ms} ms</span>}
-                  <span className="inline-flex items-center gap-1">
-                    <Clock className="h-3 w-3" />
-                    {new Date(step.created_at).toLocaleTimeString()}
-                  </span>
-                </div>
+          return (
+            <li key={`${step.step_number}-${step.created_at}`} className="relative pl-11">
+              <div
+                className={`absolute left-0 top-1 flex h-8 w-8 items-center justify-center rounded-xl border shadow-sm ${meta.nodeClass}`}
+                aria-hidden="true"
+              >
+                <Icon className="h-4 w-4" />
               </div>
 
-              <p className="mt-2 text-xs text-slate-200">{step.decision_summary}</p>
-
-              {step.approval_decision && (
-                <p className="mt-1 text-xs text-emerald-300">
-                  Approval record: {step.approval_decision}
-                </p>
-              )}
-
-              {step.evidence_refs.length > 0 && (
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[11px] text-slate-400">Evidence refs:</span>
-                  {step.evidence_refs.map((ref) => (
-                    <span
-                      key={ref}
-                      className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[11px] text-cyan-300"
-                    >
-                      {ref}
+              <div className="rounded-xl border border-slate-800/90 bg-[#080e1d]/90 p-4 transition-colors hover:border-slate-700">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-semibold text-slate-500">
+                      #{String(step.step_number).padStart(2, "0")}
                     </span>
-                  ))}
-                </div>
-              )}
+                    <span
+                      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold ${meta.badgeClass}`}
+                    >
+                      {meta.label}
+                    </span>
+                    {step.tool_name && (
+                      <span className="rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-cyan-300">
+                        {step.tool_name}
+                      </span>
+                    )}
+                    {step.policy_decision && (
+                      <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-200">
+                        policy: {step.policy_decision}
+                      </span>
+                    )}
+                    {step.approval_decision && (
+                      <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] text-cyan-200">
+                        approval: {step.approval_decision}
+                      </span>
+                    )}
+                  </div>
 
-              <StepPayloadToggle label="Tool Input" payload={step.tool_input} />
-              <StepPayloadToggle label="Tool Observation" payload={step.tool_observation} />
-              <StepPayloadToggle label="Verification Result" payload={step.verification_result} />
+                  <div className="flex items-center gap-3 font-mono text-[11px] text-slate-500">
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="h-3 w-3" />
+                      {step.duration_ms} ms
+                    </span>
+                    <span>{new Date(step.created_at).toLocaleTimeString()}</span>
+                  </div>
+                </div>
+
+                <p className="mt-2.5 text-xs leading-relaxed text-slate-200">
+                  {step.decision_summary}
+                </p>
+
+                {step.evidence_refs.length > 0 && (
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                      Evidence Refs:
+                    </span>
+                    {step.evidence_refs.map((refId) => (
+                      <code
+                        key={refId}
+                        className="rounded border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300"
+                      >
+                        {refId}
+                      </code>
+                    ))}
+                  </div>
+                )}
+
+                {(step.tool_input || step.tool_observation || step.verification_result) && (
+                  <div className="mt-3 space-y-2">
+                    {step.tool_input && (
+                      <PayloadDrawer label="Tool Input Arguments" payload={step.tool_input} />
+                    )}
+                    {step.tool_observation && (
+                      <PayloadDrawer
+                        label="Observed Tool Output"
+                        payload={step.tool_observation}
+                      />
+                    )}
+                    {step.verification_result && (
+                      <PayloadDrawer
+                        label="Read-Back Verification State"
+                        payload={step.verification_result}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
             </li>
-          ))}
-        </ol>
-      )}
-    </div>
+          );
+        })}
+      </ol>
+    </section>
   );
 }

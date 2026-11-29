@@ -6,15 +6,53 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { apiClient, ApiClientError } from "../api/client";
+import {
+  apiClient,
+  ApiClientError,
+  setOperatorAuthErrorListener,
+} from "../api/client";
 import type { EmergencyStopResponse, HealthResponse } from "../types/api";
 
+const OPERATOR_KEY_SESSION_KEY = "agentware_soc_operator_key";
+const OPERATOR_NAME_SESSION_KEY = "agentware_soc_operator_name";
+const DEFAULT_OPERATOR_NAME = "soc-operator";
+
+function readSessionValue(storageKey: string): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.sessionStorage.getItem(storageKey) ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+function writeSessionValue(storageKey: string, value: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(storageKey, value);
+  } catch {
+    // Graceful no-op when browser storage is restricted
+  }
+}
+
+function removeSessionValue(storageKey: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(storageKey);
+  } catch {
+    // Graceful no-op when browser storage is restricted
+  }
+}
+
 interface SocContextValue {
-  // Kept strictly in React memory; never persisted to storage or logged
+  // Persisted strictly in tab-scoped sessionStorage (never localStorage) and never logged/exposed
   operatorKey: string;
   operatorName: string;
+  authError: string | null;
   setOperatorSession: (key: string, name: string) => void;
+  updateOperatorName: (name: string) => void;
   clearOperatorSession: () => void;
+  clearAuthError: () => void;
   isKeyModalOpen: boolean;
   openKeyModal: () => void;
   closeKeyModal: () => void;
@@ -28,8 +66,15 @@ interface SocContextValue {
 const SocContext = createContext<SocContextValue | null>(null);
 
 export function SocProvider({ children }: { children: ReactNode }) {
-  const [operatorKey, setOperatorKey] = useState<string>("");
-  const [operatorName, setOperatorName] = useState<string>("soc-operator");
+  const [operatorKey, setOperatorKey] = useState<string>(() =>
+    readSessionValue(OPERATOR_KEY_SESSION_KEY),
+  );
+  const [operatorName, setOperatorName] = useState<string>(() => {
+    const storedKey = readSessionValue(OPERATOR_KEY_SESSION_KEY);
+    if (!storedKey) return DEFAULT_OPERATOR_NAME;
+    return readSessionValue(OPERATOR_NAME_SESSION_KEY) || DEFAULT_OPERATOR_NAME;
+  });
+  const [authError, setAuthError] = useState<string | null>(null);
   const [isKeyModalOpen, setIsKeyModalOpen] = useState<boolean>(false);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -37,26 +82,70 @@ export function SocProvider({ children }: { children: ReactNode }) {
   const [emergencyStop, setEmergencyStop] = useState<EmergencyStopResponse | null>(null);
   const [pendingApprovalCount, setPendingApprovalCount] = useState<number>(0);
 
-  const setOperatorSession = useCallback((key: string, name: string) => {
-    setOperatorKey(key.trim());
-    if (name.trim()) {
-      setOperatorName(name.trim());
-    }
+  const clearOperatorSession = useCallback(() => {
+    removeSessionValue(OPERATOR_KEY_SESSION_KEY);
+    removeSessionValue(OPERATOR_NAME_SESSION_KEY);
+    setOperatorKey("");
+    setOperatorName(DEFAULT_OPERATOR_NAME);
+    setAuthError(null);
   }, []);
 
-  const clearOperatorSession = useCallback(() => {
-    setOperatorKey("");
+  const setOperatorSession = useCallback(
+    (key: string, name: string) => {
+      const trimmedKey = key.trim();
+      if (!trimmedKey) {
+        clearOperatorSession();
+        return;
+      }
+      const trimmedName = name.trim() || DEFAULT_OPERATOR_NAME;
+      writeSessionValue(OPERATOR_KEY_SESSION_KEY, trimmedKey);
+      writeSessionValue(OPERATOR_NAME_SESSION_KEY, trimmedName);
+      setOperatorKey(trimmedKey);
+      setOperatorName(trimmedName);
+      setAuthError(null);
+    },
+    [clearOperatorSession],
+  );
+
+  const updateOperatorName = useCallback((name: string) => {
+    const trimmedName = name.trim() || DEFAULT_OPERATOR_NAME;
+    writeSessionValue(OPERATOR_NAME_SESSION_KEY, trimmedName);
+    setOperatorName(trimmedName);
+  }, []);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
   }, []);
 
   const openKeyModal = useCallback(() => setIsKeyModalOpen(true), []);
   const closeKeyModal = useCallback(() => setIsKeyModalOpen(false), []);
+
+  useEffect(() => {
+    setOperatorAuthErrorListener((statusCode, detail) => {
+      removeSessionValue(OPERATOR_KEY_SESSION_KEY);
+      setOperatorKey("");
+      if (statusCode === 401) {
+        setAuthError(
+          `Operator authentication required or session missing (HTTP 401: ${detail}). Enter a valid Operator API Key to continue.`,
+        );
+      } else {
+        setAuthError(
+          `Operator key was rejected or expired (HTTP ${statusCode}: ${detail}). Your stored tab session key has been cleared.`,
+        );
+      }
+    });
+
+    return () => {
+      setOperatorAuthErrorListener(null);
+    };
+  }, []);
 
   const refreshGlobalStatus = useCallback(async () => {
     try {
       const [h, stop, awaiting] = await Promise.all([
         apiClient.getHealth(),
         apiClient.getEmergencyStop(),
-        apiClient.listInvestigations({ status: "awaiting_approval", limit: 100 }),
+        apiClient.listInvestigations({ has_pending_approval: true, limit: 100 }),
       ]);
       setHealth(h);
       setHealthError(null);
@@ -86,8 +175,11 @@ export function SocProvider({ children }: { children: ReactNode }) {
       value={{
         operatorKey,
         operatorName,
+        authError,
         setOperatorSession,
+        updateOperatorName,
         clearOperatorSession,
+        clearAuthError,
         isKeyModalOpen,
         openKeyModal,
         closeKeyModal,

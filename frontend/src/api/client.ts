@@ -19,6 +19,16 @@ import type {
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/$/, "");
 
+export type OperatorAuthErrorListener = (status: number, detail: string) => void;
+
+let operatorAuthErrorListener: OperatorAuthErrorListener | null = null;
+
+export function setOperatorAuthErrorListener(
+  listener: OperatorAuthErrorListener | null,
+): void {
+  operatorAuthErrorListener = listener;
+}
+
 export interface ValidationIssue {
   loc?: (string | number)[];
   msg: string;
@@ -97,13 +107,18 @@ async function requestJson<T>(
             .join("; ") || detail;
       }
     }
+
+    if ((response.status === 401 || response.status === 403) && operatorKey !== undefined) {
+      operatorAuthErrorListener?.(response.status, detail);
+    }
+
     throw new ApiClientError(response.status, detail, issues);
   }
 
   return body as T;
 }
 
-function buildQuery(params: Record<string, string | number | undefined>): string {
+function buildQuery(params: Record<string, string | number | boolean | undefined>): string {
   const sp = new URLSearchParams();
   for (const [key, val] of Object.entries(params)) {
     if (val !== undefined && val !== "") {
@@ -155,12 +170,14 @@ export const apiClient = {
   listInvestigations(params?: {
     status?: InvestigationStatus;
     verdict?: InvestigationVerdict;
+    has_pending_approval?: boolean;
     limit?: number;
     offset?: number;
   }): Promise<InvestigationListResponse> {
     const qs = buildQuery({
       status: params?.status,
       verdict: params?.verdict,
+      has_pending_approval: params?.has_pending_approval,
       limit: params?.limit,
       offset: params?.offset,
     });

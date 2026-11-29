@@ -1,66 +1,90 @@
 import { useState } from "react";
-import { Bot, Check, Copy, FileCheck2, FileText } from "lucide-react";
+import {
+  Bot,
+  Check,
+  Copy,
+  FileCode2,
+  FileText,
+  Layers,
+  ShieldCheck,
+} from "lucide-react";
 import type { IncidentReportResponse } from "../types/api";
-import { EmptyPanel } from "./StateFeedback";
-import { ActionStatusBadge, SeverityBadge, VerdictBadge } from "./StatusBadges";
+import { ActionStatusBadge, VerdictBadge } from "./StatusBadges";
+import { ConfidenceMeter, SegmentedScoreBar } from "./ThreatScoreVisuals";
 
-export function IncidentReportView({
-  report,
-}: {
-  report: IncidentReportResponse | null;
-}) {
-  const [showMarkdown, setShowMarkdown] = useState(false);
+export function IncidentReportView({ report }: { report: IncidentReportResponse }) {
+  const [viewMode, setViewMode] = useState<"structured" | "markdown">("structured");
   const [copied, setCopied] = useState(false);
 
-  if (!report) {
-    return (
-      <EmptyPanel
-        title="Incident report not yet generated"
-        description="Reports are generated when the investigation completes or enters awaiting_approval."
-      />
-    );
-  }
-
-  const handleCopyMarkdown = async () => {
+  async function handleCopyMarkdown() {
     try {
       await navigator.clipboard.writeText(report.markdown_report);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      setCopied(false);
+      // Fallback ignored if clipboard permission unavailable
     }
-  };
+  }
+
+  const { observed_facts: facts, ai_interpretation: ai } = report;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/70 p-5">
-        <div>
+    <section className="soc-panel rounded-2xl p-5">
+      {/* Report command header */}
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+        <div className="space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <FileText className="h-4 w-4 text-cyan-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Auditable Incident Report{" "}
-              <code className="font-mono text-cyan-300">{report.report_id}</code>
-            </h3>
-            <VerdictBadge verdict={report.verdict} />
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+              <FileText className="h-3 w-3" />
+              Structured Incident Report
+            </span>
+            <code className="font-mono text-[11px] text-slate-400">{report.report_id}</code>
           </div>
-          <p className="mt-1 font-mono text-xs text-slate-400">
-            Generated: {new Date(report.generated_at).toLocaleString()} | Score:{" "}
-            {report.threat_score}/100 | Confidence: {Math.round(report.confidence * 100)}%
-          </p>
+          <div className="flex flex-wrap items-center gap-4 pt-1">
+            <VerdictBadge verdict={report.verdict} />
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Threat Score:</span>
+              <SegmentedScoreBar score={report.threat_score} />
+            </div>
+            <div className="flex items-center gap-2 text-xs text-slate-400">
+              <span>Confidence:</span>
+              <ConfidenceMeter confidence={report.confidence} />
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode("structured")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                viewMode === "structured"
+                  ? "bg-cyan-500/15 text-cyan-200"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              Structured View
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("markdown")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                viewMode === "markdown"
+                  ? "bg-cyan-500/15 text-cyan-200"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <FileCode2 className="h-3.5 w-3.5" />
+              Raw Markdown
+            </button>
+          </div>
+
           <button
             type="button"
-            onClick={() => setShowMarkdown((v) => !v)}
-            className="rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
-          >
-            {showMarkdown ? "Structured View" : "Markdown View"}
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleCopyMarkdown()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            onClick={handleCopyMarkdown}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/40 hover:text-cyan-200"
           >
             {copied ? (
               <>
@@ -77,149 +101,172 @@ export function IncidentReportView({
         </div>
       </div>
 
-      {showMarkdown ? (
-        <pre className="max-h-[600px] overflow-auto whitespace-pre-wrap rounded-xl border border-slate-800 bg-slate-950 p-5 font-mono text-xs leading-relaxed text-slate-200">
-          {report.markdown_report}
-        </pre>
+      {viewMode === "markdown" ? (
+        <div className="mt-4">
+          <pre className="max-h-[38rem] overflow-auto rounded-xl border border-slate-800 bg-slate-950/95 p-4 font-mono text-xs leading-relaxed text-slate-200 whitespace-pre-wrap">
+            {report.markdown_report}
+          </pre>
+        </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-          {/* Strictly Factual Section */}
-          <section className="rounded-xl border border-emerald-800/50 bg-slate-900/70 p-5">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-              <FileCheck2 className="h-4 w-4 text-emerald-400" />
-              <div>
-                <h4 className="text-sm font-semibold text-emerald-200">
-                  Observed Facts (Deterministic Telemetry & Audit)
+        <div className="mt-5 grid grid-cols-1 gap-5 lg:grid-cols-2">
+          {/* Observed Facts (Deterministic & Verified State) */}
+          <div className="rounded-xl border border-cyan-500/30 bg-[#080e1d]/95 p-4">
+            <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-cyan-400" />
+                <h4 className="text-sm font-semibold text-cyan-100">
+                  Observed Facts &amp; Verified State
                 </h4>
-                <p className="text-[11px] text-slate-400">
-                  Verified database records only; cannot be altered by LLM output.
-                </p>
               </div>
+              <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[10px] uppercase text-cyan-300">
+                Deterministic
+              </span>
             </div>
 
             <div className="mt-4 space-y-4 text-xs">
-              <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-                <p className="font-semibold text-slate-200">Triggering Security Event</p>
-                <div className="mt-2 grid grid-cols-2 gap-2 font-mono text-[11px] text-slate-300">
-                  <span>ID: {report.observed_facts.event.event_id}</span>
-                  <span>Type: {report.observed_facts.event.event_type}</span>
-                  <span>User: {report.observed_facts.event.username}</span>
-                  <span>IP: {report.observed_facts.event.source_ip}</span>
+              <div className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                  Triggering Security Event
                 </div>
-                <div className="mt-2 flex items-center gap-2">
-                  <SeverityBadge severity={report.observed_facts.event.severity} />
-                  <span className="text-slate-300">
-                    {report.observed_facts.event.description}
-                  </span>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <div>
+                    <span className="text-slate-500">Type: </span>
+                    <span className="font-mono text-slate-200">{facts.event.event_type}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">User: </span>
+                    <span className="font-mono text-slate-200">{facts.event.username}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Source IP: </span>
+                    <span className="font-mono text-cyan-300">{facts.event.source_ip}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Severity: </span>
+                    <span className="font-mono uppercase text-slate-200">
+                      {facts.event.severity}
+                    </span>
+                  </div>
+                </div>
+                <p className="mt-2 text-slate-300">{facts.event.description}</p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-center">
+                  <div className="text-[10px] uppercase text-slate-500">Evidence</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100">
+                    {facts.evidence_items.length}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-center">
+                  <div className="text-[10px] uppercase text-slate-500">Score Rules</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100">
+                    {facts.score_breakdown.factors.length}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-2.5 text-center">
+                  <div className="text-[10px] uppercase text-slate-500">Actions</div>
+                  <div className="mt-0.5 font-mono text-sm font-semibold text-slate-100">
+                    {facts.actions_taken.length}
+                  </div>
                 </div>
               </div>
 
               <div>
-                <p className="font-semibold text-slate-200">
-                  Evidence Summary ({report.observed_facts.evidence_items.length} items)
-                </p>
-                <ul className="mt-1.5 space-y-1.5">
-                  {report.observed_facts.evidence_items.map((ev) => (
-                    <li
-                      key={ev.evidence_id}
-                      className="rounded border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 font-mono text-[11px] text-slate-300"
-                    >
-                      <span className="text-cyan-300">{ev.evidence_id}</span> [{ev.source_tool}]{" "}
-                      {ev.classification}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div>
-                <p className="font-semibold text-slate-200">
-                  Actions & Verification ({report.observed_facts.actions_taken.length})
-                </p>
-                {report.observed_facts.actions_taken.length === 0 ? (
-                  <p className="mt-1 text-slate-400">No simulated actions were executed.</p>
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Recorded Containment &amp; Response Actions
+                </div>
+                {facts.actions_taken.length === 0 ? (
+                  <div className="rounded-lg border border-slate-800/80 bg-slate-900/50 p-3 text-slate-400">
+                    No containment actions were recorded for this incident.
+                  </div>
                 ) : (
-                  <ul className="mt-1.5 space-y-1.5">
-                    {report.observed_facts.actions_taken.map((act) => (
-                      <li
+                  <div className="space-y-2">
+                    {facts.actions_taken.map((act) => (
+                      <div
                         key={act.action_id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-800 bg-slate-950/60 px-2.5 py-1.5"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2"
                       >
-                        <span className="font-mono text-[11px] text-slate-200">
-                          {act.tool_name} ({act.target_entity})
-                        </span>
+                        <div>
+                          <code className="font-mono text-cyan-300">{act.tool_name}</code>
+                          <span className="mx-1.5 text-slate-600">&rarr;</span>
+                          <code className="font-mono text-slate-200">{act.target_entity}</code>
+                        </div>
                         <ActionStatusBadge status={act.status} />
-                      </li>
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 )}
               </div>
             </div>
-          </section>
+          </div>
 
-          {/* Clearly Labeled AI Interpretation Section */}
-          <section className="rounded-xl border border-cyan-800/50 bg-slate-900/70 p-5">
-            <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-3">
+          {/* AI Interpretation (Advisory Narrative Only) */}
+          <div className="rounded-xl border border-violet-500/30 bg-[#0b0d20]/95 p-4">
+            <div className="flex items-center justify-between border-b border-slate-800/80 pb-3">
               <div className="flex items-center gap-2">
-                <Bot className="h-4 w-4 text-cyan-400" />
-                <div>
-                  <h4 className="text-sm font-semibold text-cyan-200">
-                    AI Interpretation (Advisory Narrative Only)
-                  </h4>
-                  <p className="text-[11px] text-slate-400">
-                    Generated by reasoner{" "}
-                    <code className="font-mono text-cyan-300">
-                      {report.ai_interpretation.reasoner_mode}
-                    </code>
-                    ; advisory only.
-                  </p>
-                </div>
+                <Bot className="h-4 w-4 text-violet-400" />
+                <h4 className="text-sm font-semibold text-violet-100">
+                  AI Interpretation
+                </h4>
               </div>
+              <span className="rounded border border-violet-500/35 bg-violet-500/12 px-2 py-0.5 font-mono text-[10px] uppercase text-violet-300">
+                Advisory Only &middot; {ai.reasoner_mode}
+              </span>
             </div>
 
-            <div className="mt-4 space-y-4 text-xs leading-relaxed text-slate-200">
+            <div className="mt-4 space-y-4 text-xs">
+              <div className="rounded-lg border border-violet-500/25 bg-violet-500/8 p-3 text-[11px] leading-relaxed text-violet-200/90">
+                Narrative synthesis generated from observed tool outputs. Advisory only — threat
+                scoring, policy gates, and containment verification remain deterministic.
+              </div>
+
               <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Executive Summary
-                </p>
-                <p className="mt-1 text-slate-100">
-                  {report.ai_interpretation.executive_summary}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Threat Assessment
-                </p>
-                <p className="mt-1 text-slate-300">
-                  {report.ai_interpretation.threat_assessment}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                  Recommendations
-                </p>
-                <ul className="mt-1.5 list-disc space-y-1 pl-5 text-slate-300">
-                  {report.ai_interpretation.recommendations.map((rec, idx) => (
-                    <li key={idx}>{rec}</li>
-                  ))}
-                </ul>
-              </div>
-
-              {report.uncertainty_notes.length > 0 && (
-                <div className="rounded-lg border border-amber-700/50 bg-amber-950/30 p-3">
-                  <p className="font-semibold text-amber-300">Uncertainty Notes</p>
-                  <ul className="mt-1 list-disc space-y-1 pl-4 text-amber-200/90">
-                    {report.uncertainty_notes.map((n, idx) => (
-                      <li key={idx}>{n}</li>
-                    ))}
-                  </ul>
                 </div>
-              )}
+                <p className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3 leading-relaxed text-slate-200">
+                  {ai.executive_summary}
+                </p>
+              </div>
+
+              <div>
+                <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Threat Assessment
+                </div>
+                <p className="rounded-lg border border-slate-800/80 bg-slate-900/60 p-3 leading-relaxed text-slate-300">
+                  {ai.threat_assessment}
+                </p>
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                  Recommended Next Steps ({ai.recommendations.length})
+                </div>
+                {ai.recommendations.length === 0 ? (
+                  <div className="rounded-lg border border-slate-800/80 bg-slate-900/50 p-3 text-slate-400">
+                    No follow-up recommendations provided.
+                  </div>
+                ) : (
+                  <ol className="space-y-1.5">
+                    {ai.recommendations.map((rec, idx) => (
+                      <li
+                        key={idx}
+                        className="flex items-start gap-2.5 rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-2 text-slate-200"
+                      >
+                        <span className="mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-violet-500/20 font-mono text-[10px] font-semibold text-violet-300">
+                          {idx + 1}
+                        </span>
+                        <span className="leading-relaxed">{rec}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
             </div>
-          </section>
+          </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
