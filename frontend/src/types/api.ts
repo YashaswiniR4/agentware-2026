@@ -153,7 +153,9 @@ export interface IncidentReportResponse {
   event_id: string;
   threat_score: number;
   verdict: InvestigationVerdict;
-  confidence: number;
+  confidence: number | null;
+  confidence_established?: boolean;
+  incomplete_reason?: string | null;
   uncertainty_notes: string[];
   observed_facts: ObservedFactsSection;
   ai_interpretation: AIInterpretationSection;

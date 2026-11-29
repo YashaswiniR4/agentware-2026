@@ -294,7 +294,12 @@ export function InvestigationDetailPage() {
 
       {activeTab === "report" &&
         (investigation.report ? (
-          <IncidentReportView report={investigation.report} />
+          <IncidentReportView
+            report={investigation.report}
+            investigationStatus={investigation.status}
+            investigationConfidence={investigation.confidence}
+            investigationErrorMessage={investigation.error_message}
+          />
         ) : (
           <EmptyPanel
             title="Incident Report Not Available Yet"
