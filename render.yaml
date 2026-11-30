@@ -1,0 +1,55 @@
+services:
+  - type: web
+    name: agentware-api-2026
+    runtime: python
+    region: singapore
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.11
+      - key: APP_NAME
+        value: Autonomous AI Cybersecurity Investigator
+      - key: LOG_LEVEL
+        value: INFO
+      - key: SQLITE_DB_PATH
+        value: data/security_events.db
+      - key: CORS_ORIGINS
+        value: https://agentware-ui-2026.onrender.com
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-2.5-flash
+      - key: LLM_BASE_URL
+        value: https://generativelanguage.googleapis.com/v1beta
+      - key: LLM_TIMEOUT_SECONDS
+        value: "30"
+      - key: AGENT_MAX_ITERATIONS
+        value: "8"
+      - key: AGENT_MAX_TOOL_CALLS
+        value: "12"
+      - key: INVESTIGATION_TIMEOUT_SECONDS
+        value: "120"
+      - key: EMERGENCY_STOP_DEFAULT
+        value: "false"
+      - key: LLM_API_KEY
+        sync: false
+      - key: OPERATOR_API_KEY
+        generateValue: true
+
+  - type: web
+    name: agentware-ui-2026
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+    envVars:
+      - key: VITE_API_BASE_URL
+        value: https://agentware-api-2026.onrender.com
