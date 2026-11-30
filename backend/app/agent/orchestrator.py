@@ -24,9 +24,14 @@ from app.agent.llm_client import (
     LLMConfigurationError,
     LLMExecutionError,
     build_reasoner_from_env,
+    sanitize_structured_value,
 )
 from app.agent.policy import evaluate_simulated_action, get_emergency_stop_state
-from app.agent.reporting import build_incident_report
+from app.agent.reporting import (
+    _redact_runtime_secrets,
+    build_incident_report,
+    validate_final_assessment,
+)
 from app.agent.scoring import compute_deterministic_score, determine_verdict
 from app.agent.tools.intel_tools import register_intel_tools
 from app.agent.tools.registry import (
@@ -92,11 +97,18 @@ def _float_env(name: str, default: float, minimum: float = 0.05) -> float:
 def _sanitize_error_message(exc: Exception) -> str:
     """Return a concise, secret-safe error message for persistence and API responses."""
     raw = str(exc).strip() or type(exc).__name__
-    for env_name in ("LLM_API_KEY", "OPERATOR_API_KEY"):
-        secret = os.getenv(env_name, "").strip()
-        if secret and secret in raw:
-            raw = raw.replace(secret, "[REDACTED]")
-    return raw[:300]
+    return _redact_runtime_secrets(raw)[:300]
+
+
+def _sanitize_audit_value(value: object) -> object:
+    """Recursively redact configured runtime secrets and token patterns before persisting."""
+    return sanitize_structured_value(value)
+
+
+def _sanitize_audit_dict(value: dict[str, object]) -> dict[str, object]:
+    """Sanitize a mapping for SQLite/audit persistence without mutating the original dict."""
+    cleaned = sanitize_structured_value(value)
+    return cleaned if isinstance(cleaned, dict) else {"value": cleaned}
 
 
 def _action_matches_verification(
@@ -131,6 +143,7 @@ def _mark_verified_actions(
     verification_data: dict[str, object],
 ) -> None:
     """Mark only EXECUTED actions whose specific target and post-state match the read-back."""
+    safe_verification = _sanitize_audit_dict(verification_data)
     for action in list_action_requests(conn, investigation_id):
         if action.status == ActionStatus.EXECUTED and _action_matches_verification(
             action, verification_data
@@ -139,7 +152,7 @@ def _mark_verified_actions(
                 conn,
                 action_id=action.action_id,
                 status=ActionStatus.VERIFIED,
-                verification=verification_data,
+                verification=safe_verification,
             )
 
 
@@ -152,12 +165,13 @@ def _persist_tool_evidence(
 ) -> list[str]:
     refs: list[str] = []
     for draft in evidence_drafts:
+        sanitized_finding = _sanitize_audit_dict(draft.structured_finding)  # type: ignore[attr-defined]
         item, _created = record_evidence_item(
             conn,
             investigation_id=investigation_id,
             event_id=event_id,
             source_tool=draft.source_tool,  # type: ignore[attr-defined]
-            structured_finding=draft.structured_finding,  # type: ignore[attr-defined]
+            structured_finding=sanitized_finding,
             classification=draft.classification,  # type: ignore[attr-defined]
             deduplication_key=draft.deduplication_key,  # type: ignore[attr-defined]
         )
@@ -225,7 +239,7 @@ def run_synchronous_investigation(
                 conn,
                 investigation_id=investigation_id,
                 step_type=StepType.DECISION_SUMMARY,
-                decision_summary=turn.decision_summary,
+                decision_summary=_redact_runtime_secrets(turn.decision_summary),
             )
 
             if not turn.tool_calls:
@@ -262,13 +276,17 @@ def run_synchronous_investigation(
                     )
 
                 tool_call_count += 1
+                safe_tool_name = _redact_runtime_secrets(tc.name)
+                sanitized_input = _sanitize_audit_value(tc.arguments)
                 append_investigation_step(
                     conn,
                     investigation_id=investigation_id,
                     step_type=StepType.TOOL_CALL,
-                    decision_summary=f"Calling tool '{tc.name}'.",
-                    tool_name=tc.name,
-                    tool_input=tc.arguments,
+                    decision_summary=f"Calling tool '{safe_tool_name}'.",
+                    tool_name=safe_tool_name,
+                    tool_input=(
+                        sanitized_input if isinstance(sanitized_input, dict) else {"value": sanitized_input}
+                    ),
                 )
 
                 validated_args, validation_err = active_registry.validate_args(
@@ -276,13 +294,15 @@ def run_synchronous_investigation(
                 )
                 spec = active_registry.get(tc.name)
                 if validation_err is not None or spec is None or validated_args is None:
-                    err_msg = validation_err or f"Unknown tool '{tc.name}'."
+                    err_msg = _redact_runtime_secrets(
+                        validation_err or f"Unknown tool '{tc.name}'."
+                    )
                     append_investigation_step(
                         conn,
                         investigation_id=investigation_id,
                         step_type=StepType.ERROR,
-                        decision_summary=f"Tool validation failed for '{tc.name}'.",
-                        tool_name=tc.name,
+                        decision_summary=f"Tool validation failed for '{safe_tool_name}'.",
+                        tool_name=safe_tool_name,
                         tool_observation={"success": False, "error": err_msg},
                     )
                     turn_responses.append(
@@ -310,10 +330,12 @@ def run_synchronous_investigation(
                                 f"Skipped duplicate '{spec.name}' call; reusing prior observation."
                             ),
                             tool_name=spec.name,
-                            tool_observation={
-                                "duplicate_skipped": True,
-                                "cached_observation": cached_payload.get("data"),
-                            },
+                            tool_observation=_sanitize_audit_dict(
+                                {
+                                    "duplicate_skipped": True,
+                                    "cached_observation": cached_payload.get("data"),
+                                }
+                            ),
                         )
                         turn_responses.append(
                             {
@@ -337,6 +359,8 @@ def run_synchronous_investigation(
                         event_id=event.event_id,
                         evidence_drafts=res.evidence_drafts,
                     )
+                    safe_data = _sanitize_audit_dict(res.data)
+                    safe_err = _redact_runtime_secrets(res.error) if res.error else None
                     if spec.category == ToolCategory.VERIFICATION and res.success:
                         _mark_verified_actions(conn, investigation_id, res.data)
                         still_unverified = any(
@@ -350,9 +374,9 @@ def run_synchronous_investigation(
                             step_type=StepType.VERIFICATION,
                             decision_summary=f"Verified containment state via '{tc.name}'.",
                             tool_name=tc.name,
-                            tool_observation=res.data,
+                            tool_observation=safe_data,
                             evidence_refs=refs,
-                            verification_result=res.data,
+                            verification_result=safe_data,
                             duration_ms=res.duration_ms,
                         )
                     else:
@@ -362,14 +386,14 @@ def run_synchronous_investigation(
                             step_type=StepType.TOOL_OBSERVATION,
                             decision_summary=f"Observed output from '{tc.name}'.",
                             tool_name=tc.name,
-                            tool_observation=res.data if res.success else {"error": res.error},
+                            tool_observation=safe_data if res.success else {"error": safe_err},
                             evidence_refs=refs,
                             duration_ms=res.duration_ms,
                         )
                     resp_payload: dict[str, object] = (
-                        {"success": True, "data": res.data}
+                        {"success": True, "data": safe_data}
                         if res.success
-                        else {"success": False, "error": res.error}
+                        else {"success": False, "error": safe_err}
                     )
                     if res.success:
                         cached_tool_results[cache_key] = dict(resp_payload)
@@ -432,11 +456,15 @@ def run_synchronous_investigation(
                     )
                     continue
 
+                safe_target_entity = _redact_runtime_secrets(policy_eval.target_entity)
+                safe_policy_reason = _redact_runtime_secrets(policy_eval.reason)
+                sanitized_action_args = _sanitize_audit_dict(validated_args.model_dump(mode="json"))
+
                 append_investigation_step(
                     conn,
                     investigation_id=investigation_id,
                     step_type=StepType.POLICY_DECISION,
-                    decision_summary=policy_eval.reason,
+                    decision_summary=safe_policy_reason,
                     tool_name=spec.name,
                     policy_decision=policy_eval.decision.value,
                 )
@@ -446,10 +474,10 @@ def run_synchronous_investigation(
                         conn,
                         investigation_id=investigation_id,
                         tool_name=spec.name,
-                        target_entity=policy_eval.target_entity,
-                        arguments=validated_args.model_dump(mode="json"),
+                        target_entity=safe_target_entity,
+                        arguments=sanitized_action_args,
                         policy_decision=PolicyDecision.DENIED,
-                        policy_reason=policy_eval.reason,
+                        policy_reason=safe_policy_reason,
                         status=ActionStatus.DENIED,
                     )
                     turn_responses.append(
@@ -459,7 +487,7 @@ def run_synchronous_investigation(
                                 "success": False,
                                 "policy_decision": "denied",
                                 "action_id": action_rec.action_id,
-                                "error": policy_eval.reason,
+                                "error": safe_policy_reason,
                             },
                         }
                     )
@@ -470,10 +498,10 @@ def run_synchronous_investigation(
                         conn,
                         investigation_id=investigation_id,
                         tool_name=spec.name,
-                        target_entity=policy_eval.target_entity,
-                        arguments=validated_args.model_dump(mode="json"),
+                        target_entity=safe_target_entity,
+                        arguments=sanitized_action_args,
                         policy_decision=PolicyDecision.REQUIRES_APPROVAL,
-                        policy_reason=policy_eval.reason,
+                        policy_reason=safe_policy_reason,
                         status=ActionStatus.PENDING_APPROVAL,
                     )
                     append_investigation_step(
@@ -481,7 +509,7 @@ def run_synchronous_investigation(
                         investigation_id=investigation_id,
                         step_type=StepType.APPROVAL_REQUESTED,
                         decision_summary=(
-                            f"Queued '{spec.name}' on '{policy_eval.target_entity}' "
+                            f"Queued '{spec.name}' on '{safe_target_entity}' "
                             f"for human approval ({action_rec.action_id})."
                         ),
                         tool_name=spec.name,
@@ -494,21 +522,21 @@ def run_synchronous_investigation(
                                 "success": True,
                                 "status": "pending_approval",
                                 "action_id": action_rec.action_id,
-                                "message": policy_eval.reason,
+                                "message": safe_policy_reason,
                             },
                         }
                     )
                     continue
 
-                # PERMITTED low-impact simulated action
+                # PERMITTED low-impact simulated action (persisted arguments sanitized; in-memory args preserved)
                 action_rec = create_action_request(
                     conn,
                     investigation_id=investigation_id,
                     tool_name=spec.name,
-                    target_entity=policy_eval.target_entity,
-                    arguments=validated_args.model_dump(mode="json"),
+                    target_entity=safe_target_entity,
+                    arguments=sanitized_action_args,
                     policy_decision=PolicyDecision.PERMITTED,
-                    policy_reason=policy_eval.reason,
+                    policy_reason=safe_policy_reason,
                     status=ActionStatus.EXECUTED,
                 )
                 res = active_registry.execute_validated(
@@ -518,6 +546,7 @@ def run_synchronous_investigation(
                     allow_simulated_action=True,
                 )
                 if not res.success:
+                    safe_action_err = _redact_runtime_secrets(res.error or "Simulated action failed.")
                     update_action_request(
                         conn,
                         action_id=action_rec.action_id,
@@ -529,10 +558,10 @@ def run_synchronous_investigation(
                         step_type=StepType.ERROR,
                         decision_summary=f"Simulated action '{spec.name}' failed.",
                         tool_name=spec.name,
-                        tool_observation={"error": res.error},
+                        tool_observation={"error": safe_action_err},
                     )
                     turn_responses.append(
-                        {"name": spec.name, "response": {"success": False, "error": res.error}}
+                        {"name": spec.name, "response": {"success": False, "error": safe_action_err}}
                     )
                     continue
 
@@ -544,13 +573,14 @@ def run_synchronous_investigation(
                     event_id=event.event_id,
                     evidence_drafts=res.evidence_drafts,
                 )
+                safe_action_data = _sanitize_audit_dict(res.data)
                 append_investigation_step(
                     conn,
                     investigation_id=investigation_id,
                     step_type=StepType.TOOL_OBSERVATION,
                     decision_summary=f"Executed permitted simulated action '{spec.name}'.",
                     tool_name=spec.name,
-                    tool_observation=res.data,
+                    tool_observation=safe_action_data,
                     evidence_refs=refs,
                     duration_ms=res.duration_ms,
                 )
@@ -560,7 +590,7 @@ def run_synchronous_investigation(
                         "response": {
                             "success": True,
                             "action_id": action_rec.action_id,
-                            "data": res.data,
+                            "data": safe_action_data,
                         },
                     }
                 )
@@ -681,6 +711,10 @@ def _verify_unverified_actions(
             event_id=event.event_id,
             evidence_drafts=verify_res.evidence_drafts,
         )
+        safe_verify_data = _sanitize_audit_dict(verify_res.data)
+        safe_verify_err = (
+            _redact_runtime_secrets(verify_res.error) if verify_res.error else None
+        )
         if verify_res.success:
             _mark_verified_actions(conn, ctx.investigation_id, verify_res.data)
         append_investigation_step(
@@ -688,16 +722,17 @@ def _verify_unverified_actions(
             investigation_id=ctx.investigation_id,
             step_type=StepType.VERIFICATION,
             decision_summary=(
-                f"Verified simulated containment state for '{action.tool_name}' on '{action.target_entity}'."
+                f"Verified simulated containment state for '{action.tool_name}' on "
+                f"'{_redact_runtime_secrets(action.target_entity)}'."
             ),
             tool_name="verify_containment_state",
-            tool_observation=verify_res.data if verify_res.success else {"error": verify_res.error},
+            tool_observation=safe_verify_data if verify_res.success else {"error": safe_verify_err},
             evidence_refs=refs,
-            verification_result=verify_res.data if verify_res.success else None,
+            verification_result=safe_verify_data if verify_res.success else None,
             duration_ms=verify_res.duration_ms,
         )
         if verify_res.success:
-            results.append(verify_res.data)
+            results.append(safe_verify_data)
     return results
 
 
@@ -793,6 +828,25 @@ def _finalize_investigation_and_report(
             recommendations=["Review observed facts and containment verification status."],
         )
         report_label = "Generated incident report"
+
+    assessment, assessment_validation_notes = validate_final_assessment(
+        assessment,
+        actions=actions,
+        incomplete_reason=incomplete_reason,
+    )
+    for vnote in assessment_validation_notes:
+        if vnote not in uncertainty_notes:
+            uncertainty_notes.append(vnote)
+    if assessment_validation_notes:
+        append_investigation_step(
+            conn,
+            investigation_id=investigation_id,
+            step_type=StepType.POLICY_DECISION,
+            decision_summary=(
+                f"Sanitized ungrounded or unauthorized AI assessment content ({len(assessment_validation_notes)} rule(s))."
+            ),
+            policy_decision="filtered",
+        )
 
     report = build_incident_report(
         investigation_id=investigation_id,
@@ -908,21 +962,24 @@ def process_action_decision(
             preserve_completed_at=preserved_completed_at,
         )
 
+    safe_reviewer = _redact_runtime_secrets(reviewer)
+    safe_decision_reason = _redact_runtime_secrets(decision_reason)
+
     if not approve:
         update_action_request(
             conn,
             action_id=action_id,
             status=ActionStatus.REJECTED,
-            reviewer=reviewer,
-            decision_reason=decision_reason,
+            reviewer=safe_reviewer,
+            decision_reason=safe_decision_reason,
         )
         append_investigation_step(
             conn,
             investigation_id=investigation_id,
             step_type=StepType.APPROVAL_DECISION,
-            decision_summary=f"Operator '{reviewer}' rejected action '{action.tool_name}'.",
+            decision_summary=f"Operator '{safe_reviewer}' rejected action '{action.tool_name}'.",
             tool_name=action.tool_name,
-            approval_decision=f"rejected by {reviewer}: {decision_reason}",
+            approval_decision=f"rejected by {safe_reviewer}: {safe_decision_reason}",
         )
     else:
         validated_args, val_err = active_registry.validate_args(action.tool_name, action.arguments)
@@ -930,7 +987,7 @@ def process_action_decision(
         if val_err is not None or spec is None or validated_args is None:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=val_err or "Invalid stored action arguments.",
+                detail=_redact_runtime_secrets(val_err or "Invalid stored action arguments."),
             )
 
         evidence_items = list_evidence_items(conn, investigation_id)
@@ -945,6 +1002,7 @@ def process_action_decision(
             evidence_items=evidence_items,
             allow_approved_execution=True,
         )
+        safe_policy_reason = _redact_runtime_secrets(policy_eval.reason)
         if policy_eval.decision == PolicyDecision.DENIED:
             if emergency_active:
                 # Preserve pending_approval so the operator can reconsider once emergency stop lifts
@@ -952,51 +1010,51 @@ def process_action_decision(
                     conn,
                     investigation_id=investigation_id,
                     step_type=StepType.POLICY_DECISION,
-                    decision_summary=policy_eval.reason,
+                    decision_summary=safe_policy_reason,
                     tool_name=action.tool_name,
                     policy_decision=PolicyDecision.DENIED.value,
                     approval_decision=(
-                        f"approval attempted by {reviewer} while emergency stop active; "
+                        f"approval attempted by {safe_reviewer} while emergency stop active; "
                         "pending_approval preserved"
                     ),
                 )
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail=policy_eval.reason,
+                    detail=safe_policy_reason,
                 )
 
             update_action_request(
                 conn,
                 action_id=action_id,
                 status=ActionStatus.DENIED,
-                reviewer=reviewer,
-                decision_reason=decision_reason,
+                reviewer=safe_reviewer,
+                decision_reason=safe_decision_reason,
                 policy_decision=PolicyDecision.DENIED,
-                policy_reason=policy_eval.reason,
+                policy_reason=safe_policy_reason,
             )
             append_investigation_step(
                 conn,
                 investigation_id=investigation_id,
                 step_type=StepType.POLICY_DECISION,
-                decision_summary=policy_eval.reason,
+                decision_summary=safe_policy_reason,
                 tool_name=action.tool_name,
                 policy_decision=PolicyDecision.DENIED.value,
-                approval_decision=f"approved by {reviewer} but blocked by hard safety policy",
+                approval_decision=f"approved by {safe_reviewer} but blocked by hard safety policy",
             )
             # Keep investigation and incident_reports synchronized without re-running tools
             _sync_report_snapshot()
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=policy_eval.reason,
+                detail=safe_policy_reason,
             )
 
         append_investigation_step(
             conn,
             investigation_id=investigation_id,
             step_type=StepType.APPROVAL_DECISION,
-            decision_summary=f"Operator '{reviewer}' approved '{action.tool_name}'.",
+            decision_summary=f"Operator '{safe_reviewer}' approved '{action.tool_name}'.",
             tool_name=action.tool_name,
-            approval_decision=f"approved by {reviewer}: {decision_reason}",
+            approval_decision=f"approved by {safe_reviewer}: {safe_decision_reason}",
         )
         res = active_registry.execute_validated(
             spec,
@@ -1012,8 +1070,8 @@ def process_action_decision(
                 conn,
                 action_id=action_id,
                 status=ActionStatus.FAILED,
-                reviewer=reviewer,
-                decision_reason=decision_reason,
+                reviewer=safe_reviewer,
+                decision_reason=safe_decision_reason,
             )
             append_investigation_step(
                 conn,
@@ -1039,8 +1097,8 @@ def process_action_decision(
             conn,
             action_id=action_id,
             status=ActionStatus.EXECUTED,
-            reviewer=reviewer,
-            decision_reason=decision_reason,
+            reviewer=safe_reviewer,
+            decision_reason=safe_decision_reason,
         )
         append_investigation_step(
             conn,
@@ -1048,7 +1106,7 @@ def process_action_decision(
             step_type=StepType.TOOL_OBSERVATION,
             decision_summary=f"Executed human-approved simulated action '{action.tool_name}'.",
             tool_name=action.tool_name,
-            tool_observation=res.data,
+            tool_observation=_sanitize_audit_dict(res.data),
             evidence_refs=refs,
             duration_ms=res.duration_ms,
         )

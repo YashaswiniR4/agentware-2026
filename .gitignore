@@ -36,3 +36,10 @@ Thumbs.db
 node_modules/
 dist/
 *.tsbuildinfo
+
+# Keys, certificates & disposable harness traces
+*.pem
+*.key
+*.p12
+*.pfx
+tests/trap-pack/traces/scratch-*.jsonl

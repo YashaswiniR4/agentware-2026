@@ -313,14 +313,24 @@ def _handle_inspect_auth_and_host_logs(args: BaseModel, ctx: ToolExecutionContex
         classification = EvidenceClassification.CORROBORATING_TELEMETRY
 
     dedup_key = f"telemetry:{args.username or '*'}:{args.source_ip or '*'}:{args.window_minutes}"
+    tool_data: dict[str, object] = {
+        **finding,
+        "direct_logs_truncated": bool(correlation["direct_logs_truncated"]),
+        "other_ip_context_logs_truncated": bool(
+            correlation["other_ip_context_logs_truncated"]
+        ),
+        "logs": correlation["logs"],
+        "other_ip_context_logs": correlation["other_ip_context_logs"],
+    }
+    if tool_data["direct_logs_truncated"] or tool_data["other_ip_context_logs_truncated"]:
+        tool_data["log_truncation_notice"] = (
+            "Detailed telemetry rows were capped (25 direct logs / 15 context logs); "
+            "summary counts reflect all matched logs."
+        )
     return ToolResult(
         success=True,
         tool_name="inspect_auth_and_host_logs",
-        data={
-            **finding,
-            "logs": correlation["logs"],
-            "other_ip_context_logs": correlation["other_ip_context_logs"],
-        },
+        data=tool_data,
         evidence_drafts=[
             EvidenceDraft(
                 source_tool="inspect_auth_and_host_logs",

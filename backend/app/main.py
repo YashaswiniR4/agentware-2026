@@ -3,12 +3,14 @@
 import logging
 import os
 import sqlite3
+import traceback
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.agent.llm_client import clamp_http_client_loggers, redact_secrets_in_text
 from app.database import check_db_health, get_connection, get_db, init_db
 from app.models import HealthResponse
 from app.routes.events import router as events_router
@@ -22,12 +24,14 @@ logging.basicConfig(
     level=getattr(logging, LOG_LEVEL, logging.INFO),
     format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
 )
+clamp_http_client_loggers()
 logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Initialize SQLite schema and simulated SOC environment on startup."""
+    clamp_http_client_loggers()
     init_db()
     conn = get_connection()
     try:
@@ -66,8 +70,10 @@ app.include_router(investigations_router)
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
-    """Return a clean JSON error response for unexpected server failures."""
-    logger.exception("Unhandled server exception: %s", exc)
+    """Return a clean JSON error response for unexpected server failures with secret-free logs."""
+    safe_summary = redact_secrets_in_text(f"{type(exc).__name__}: {exc}")
+    safe_trace = redact_secrets_in_text(traceback.format_exc())
+    logger.error("Unhandled server exception: %s\n%s", safe_summary, safe_trace)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": "An unexpected internal server error occurred."},

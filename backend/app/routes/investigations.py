@@ -5,7 +5,12 @@ import sqlite3
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 
-from app.agent.llm_client import AgentReasoner, LLMConfigurationError, build_reasoner_from_env
+from app.agent.llm_client import (
+    AgentReasoner,
+    LLMConfigurationError,
+    build_reasoner_from_env,
+    redact_secrets_in_text,
+)
 from app.agent.orchestrator import process_action_decision, run_synchronous_investigation
 from app.agent.policy import (
     get_emergency_stop_state,
@@ -49,7 +54,7 @@ def get_reasoner() -> AgentReasoner:
     except LLMConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(exc),
+            detail=redact_secrets_in_text(str(exc)),
         ) from exc
 
 
@@ -257,9 +262,9 @@ def reset_environment(
         seed_scenario_security_events(db)
     logger.info(
         "Simulated environment reset by '%s' (seed_scenario_events=%s): %s",
-        payload.requested_by,
+        redact_secrets_in_text(payload.requested_by),
         payload.seed_scenario_events,
-        payload.reason,
+        redact_secrets_in_text(payload.reason),
     )
     return get_environment_state(db)
 
@@ -289,15 +294,17 @@ def update_emergency_stop(
     db: sqlite3.Connection = Depends(get_db),
 ) -> EmergencyStopResponse:
     """Toggle the emergency stop flag preventing any new simulated actions."""
+    safe_by = redact_secrets_in_text(payload.updated_by)
+    safe_reason = redact_secrets_in_text(payload.reason)
     logger.warning(
         "Emergency stop set to %s by '%s': %s",
         payload.enabled,
-        payload.updated_by,
-        payload.reason,
+        safe_by,
+        safe_reason,
     )
     return set_emergency_stop_state(
         db,
         enabled=payload.enabled,
-        updated_by=payload.updated_by,
-        reason=payload.reason,
+        updated_by=safe_by,
+        reason=safe_reason,
     )

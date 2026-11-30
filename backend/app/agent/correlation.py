@@ -207,6 +207,9 @@ def correlate_telemetry(
         and any("mfa" in str(log["action"]).lower() for log in direct_logs)
     )
 
+    direct_logs_truncated = len(direct_logs) > 25
+    other_logs_truncated = len(other_ip_context_logs) > 15
+
     return {
         "window_minutes": window_minutes,
         "lookahead_minutes": lookahead_minutes,
@@ -224,6 +227,8 @@ def correlate_telemetry(
         "mfa_clean_login": mfa_clean_login,
         "per_ip_breakdown": per_ip_breakdown,
         "per_user_breakdown": per_user_breakdown,
+        "direct_logs_truncated": direct_logs_truncated,
+        "other_ip_context_logs_truncated": other_logs_truncated,
         "logs": direct_logs[:25],
         "other_ip_context_logs": other_ip_context_logs[:15],
     }
