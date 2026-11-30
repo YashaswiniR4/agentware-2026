@@ -2,7 +2,7 @@
 
 Agentware 2026 Hackathon Project — **Phase 1 + Phase 2 Backend + Phase 3 Dark SOC Frontend**.
 
-An autonomous, tool-using cybersecurity investigation system built with FastAPI, SQLite, React, Vite, TypeScript, and Tailwind CSS. It ingests suspicious security events, runs a bounded Google Gemini tool-calling investigation loop over simulated SOC telemetry, computes deterministic threat scores, enforces code-level safety policies with human-in-the-loop approval and an emergency stop, verifies simulated containment, and generates auditable incident reports.
+An autonomous, tool-using cybersecurity investigation system built with FastAPI, SQLite, React, Vite, TypeScript, and Tailwind CSS. It ingests suspicious security events, runs a bounded Google Gemini tool-calling investigation loop over simulated SOC telemetry, computes deterministic threat scores, enforces code-level safety policies with human-in-the-loop approval and an emergency stop, verifies simulated containment, and generates auditable incident reports..
 
 ## Project Structure
 
